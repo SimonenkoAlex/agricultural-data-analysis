@@ -1,0 +1,8 @@
+raw_dir: data/raw
+processed_dir: data/processed
+reports_dir: reports
+train_years: [2022, 2023, 2024]
+test_year: 2025
+target_col: yield        # сверить с п. 4: это валовой сбор или урожайность?
+imputer: missforest      # null — обучать на полных данных
+model: hgb               # linear | hgb

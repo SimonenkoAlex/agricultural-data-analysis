@@ -1,18 +1,25 @@
-"""Сбор данных по урожайности культур из бюллетеней Росстата
-«Валовые сборы и урожайность сельскохозяйственных культур» (часть 1)
-за 2022-2025 гг. Файлы скачиваются вручную и лежат в data/input:
-Val1_2022.xlsx, Val1_2023.xlsx, ..., Val1_2025.xlsx.
+"""Сбор данных из бюллетеней Росстата «Валовые сборы и урожайность
+сельскохозяйственных культур» (часть 1) за 2022–2025 гг. Файлы скачиваются
+вручную и лежат в data/input: Val1_2022.xlsx, ..., Val1_2025.xlsx.
+
+Каждый бюллетень содержит два показателя на разных листах:
+  - валовой сбор (листы 104*), тыс. центнеров;
+  - урожайность  (листы 123*/120_1*), ц с 1 га убранной площади.
+Оба показателя разбираются; целевой для прогнозирования — урожайность.
 
 Климат берётся из climate_regions.csv (Open-Meteo ERA5, скрипт
-climate_loader.py) и сшивается по (регион, год) — позиционного
-сшивания и «Острова Визе» больше нет. Имена регионов нормализуются
-(регистр, ё/е, тире, скобочные пояснения), расхождения закрываются
-словарём ALIASES.
+load_climate.py / overload_climate.py) и сшивается по (регион, год).
+Имена регионов нормализуются (регистр, ё/е, тире, скобочные пояснения),
+расхождения закрываются словарём ALIASES.
 
-Выход: data/SborVal<Культура>T.xlsx по каждой культуре,
-       сводный data/AgriculturalT.xlsx
-       и data/agri_long.csv — длинная таблица для кластеризации.
-       agricultural-data-analysis
+Выход:
+  data/SborVal<Культура>T.xlsx  — валовой сбор, широкий вид (регион × годы);
+  data/Urozh<Культура>T.xlsx    — урожайность, широкий вид;
+  data/AgriculturalT.xlsx       — сводная широкая таблица (оба показателя);
+  data/agri_long.csv            — длинная таблица:
+      region | crop | indicator ('val'|'urozh') | year | value | climate_* | flags
+  Свежий бюллетень имеет приоритет (keep='first') — Росстат уточняет
+  данные задним числом, свежая редакция правильнее.
 """
 
 import re
@@ -25,39 +32,39 @@ import pandas as pd
 # ----------------------------- конфигурация -----------------------------
 
 INPUT_FILES = {
-    2025: Path('../../data/input/Val1_2025.xlsx'),
-    2024: Path('../../data/input/Val1_2024.xlsx'),
-    2023: Path('../../data/input/Val1_2023.xlsx'),
+    2025: Path('data/input/Val1_2025.xlsx'),
+    2024: Path('data/input/Val1_2024.xlsx'),
+    2023: Path('data/input/Val1_2023.xlsx'),
     # 2022: Path('data/input/Val1_2022.xlsx'),
-    # 2021: Path('data/input/Val1_2021.xlsx'),   # если остался старый zip — укажите Val1_2021.zip
+    # 2021: Path('data/input/Val1_2021.xlsx'),
 }
 
-YEARS = [2025, 2024, 2023, 2022]   # порядок колонок в выходных таблицах
+# порядок обработки бюллетеней: свежий первым -> его значения приоритетны
+YEARS = [2025, 2024, 2023]
 
-CROPS = {                # имя файла -> (метка, ключевые слова заголовка листа)
-    'Peas':      ('горох',    ['горох']),
-    'Beans':     ('фасоль',   ['фасоль']),
-    'Lentils':   ('чечевица', ['чечевица']),
-    'Vetch':     ('вики',     ['вика', 'виковые']),
-    'Lupine':    ('люпин',    ['люпин']),
-    'Chickpeas': ('нут',      ['нут ']),       # пробел, чтобы не ловить «нутритивный»
-    'Sorgo':     ('сорго',    ['сорго']),
+CROPS = {                # метка -> ключевые слова заголовка листа
+    'горох':    ['горох'],
+    'фасоль':   ['фасоль'],
+    'чечевица': ['чечевица'],
+    'вики':     ['вика', 'виковые'],
+    'люпин':    ['люпин'],
+    'нут':      ['нут '],       # пробел, чтобы не ловить «нутритивный»
+    'сорго':    ['сорго'],
 }
 
 SERVICE_RE = re.compile(
     r'ФЕДЕРАЛЬНЫЙ ОКРУГ|РОССИЙСКАЯ ФЕДЕРАЦИЯ|г\.?\s*Москва|г\.?\s*Севастополь',
     re.IGNORECASE)
 
-OUT_DIR = Path('../../data')
+YEAR_RE = re.compile(r'^(20\d{2})(\.0+)?$')
+
+OUT_DIR = Path('data')
 
 # ----------------------------- климат -----------------------------
 
-CLIMATE_FILE = Path('../../data/climate_regions.csv')   # вывод скрипта загрузки Open-Meteo
+CLIMATE_FILE = Path('data/climate_regions.csv')
+CLIMATE_VARS = ['tmax', 'tmin', 'tmean', 'wind', 'precip']
 
-CLIMATE_VARS = ['tmax', 'tmin', 'tmean', 'wind', 'precip']   # короткие имена
-
-# соответствие названий Росстата и климатического файла;
-# дополняйте по выводу «!! Регионы без климата»
 ALIASES = {
     'Кемеровская область - Кузбасс': 'Кемеровская область',
     'Чувашская Республика - Чувашия': 'Чувашская Республика',
@@ -70,7 +77,7 @@ def norm(s):
     """Каноническое имя региона: регистр, ё, тире, скобки-пояснения."""
     s = str(s).strip().lower().replace('ё', 'е')
     s = re.sub(r'\s*-\s*', ' - ', s)
-    s = re.sub(r'\s*\(.*?\)', '', s)      # «(Адыгея)», «(кроме ХМАО и ЯНАО)» — убрать
+    s = re.sub(r'\s*\(.*?\)', '', s)      # «(Адыгея)», «(кроме ХМАО и ЯНАО)»
     return re.sub(r'\s+', ' ', s).strip()
 
 
@@ -99,11 +106,11 @@ def load_climate():
                 ren[cand] = f'climate_{v}'
                 break
         else:
-            raise KeyError(f'В {CLIMATE_FILE} не найдено ни '
-                           f'climate_{v}, ни {v} — проверьте заголовок файла')
+            raise KeyError(f'В {CLIMATE_FILE} не найдено ни climate_{v}, '
+                           f'ни {v} — проверьте заголовок файла')
     clim = clim.rename(columns=ren)
 
-    canon = [f'climate_{v}' for v in CLIMATE_VARS]   # имена после канонизации
+    canon = [f'climate_{v}' for v in CLIMATE_VARS]
 
     clim['_key'] = apply_aliases(clim['region'].map(norm))
 
@@ -115,36 +122,12 @@ def load_climate():
 
     clim_long = clim[['_key', 'year'] + canon + ['flags']]
 
-    # широкий вид по всем годам, которые реально есть в файле
     years = sorted(clim['year'].unique(), reverse=True)
     wide = clim.pivot(index='_key', columns='year', values=canon)
     wide.columns = [f'{v} ({y})' for v, y in wide.columns]   # climate_tmax (2025)
     wide = wide.reset_index()
     print(f'Климат: {clim["region"].nunique()} регионов, годы {years}')
     return wide, clim_long
-
-
-def attach_climate(crop_df, clim_wide):
-    """Сшивает широкую таблицу культуры с климатом по имени региона."""
-    if clim_wide is None:
-        return crop_df
-    key = apply_aliases(crop_df['subject'].map(norm))
-    keymap = (pd.DataFrame({'_key': key, 'subject': crop_df['subject']})
-              .drop_duplicates(subset='_key'))
-    matched = keymap.merge(clim_wide, on='_key', how='left').drop(columns='_key')
-
-    tmean_cols = [c for c in matched.columns if c.startswith('climate_tmean')]
-    if not tmean_cols:                    # защита от пустого списка колонок
-        raise RuntimeError('В широком климате нет колонок climate_tmean* — '
-                           'проверьте load_climate')
-    no_clim = matched[tmean_cols].isna().all(axis=1)
-    if no_clim.any():
-        print('!! Регионы без климата (добавьте в ALIASES или досдайте):')
-        for name in matched.loc[no_clim, 'subject']:
-            print('  ', name)
-
-    return pd.concat([crop_df.reset_index(drop=True),
-                      matched.drop(columns='subject')], axis=1)
 
 
 def attach_climate_long(long_df, clim_long):
@@ -155,6 +138,7 @@ def attach_climate_long(long_df, clim_long):
     return (long_df.assign(_key=key)
             .merge(clim_long, on=['_key', 'year'], how='left')
             .drop(columns='_key'))
+
 
 # ----------------------------- загрузка книг -----------------------------
 
@@ -167,41 +151,63 @@ def load_book(path):
     return pd.ExcelFile(path, engine='openpyxl')
 
 
-def find_sheet(book, keywords):
-    """Ищет лист культуры. Приоритет — листам валового сбора
-    (в них в заголовке есть слово «валов»), как в исходном пайплайне."""
-    fallback = None
+def find_sheet(book, keywords, mode='val'):
+    """Ищет лист культуры. mode='val' — валовой сбор, mode='yield' — урожайность.
+
+    Листы различаются по заголовку: у валового сбора в шапке есть слово
+    «валов», у урожайности — «урожайн». Бюллетень содержит оба вида листов,
+    поэтому поиск по одному лишь названию культуры находит не тот лист.
+    """
+    want = 'урожайн' if mode == 'yield' else 'валов'
     for name in book.sheet_names:
         head = pd.read_excel(book, sheet_name=name, header=None, nrows=8)
         text = ' '.join(head.astype(str).fillna('').values.ravel()).lower()
-        if any(k in text for k in keywords):
-            if 'валов' in text:
-                return name
-            if fallback is None:
-                fallback = name
-    return fallback
+        if any(k in text for k in keywords) and want in text:
+            return name
+    return None
 
-# ----------------------------- разбор листа -----------------------------
-
-YEAR_RE = re.compile(r'^(20\d{2})(\.0+)?$')
+# ----------------------------- разбор листов -----------------------------
 
 
-def parse_sheet(book, sheet):
-    """Разбирает лист в длинную таблицу subject | year | yield (валовой сбор).
-    Находит строку с годами, определяет для каждого года колонку
-    «Хозяйства всех категорий», пропускает колонки процентов."""
-    raw = pd.read_excel(book, sheet_name=sheet, header=None)
-
-    # строка с годами: максимум полных совпадений «2025»/«2024.0»
+def find_year_row(raw):
+    """Строка заголовка с годами: максимум полных совпадений «2025»/«2024.0»."""
     best_row, best_hits = None, 0
     for i in range(min(15, len(raw))):
         hits = sum(bool(YEAR_RE.fullmatch(str(v).strip()))
                    for v in raw.iloc[i] if pd.notna(v))
         if hits > best_hits:
             best_row, best_hits = i, hits
-    if best_row is None or best_hits < 2:
+    return (best_row, best_hits) if best_hits >= 2 else (None, best_hits)
+
+
+def data_start_row(raw, after_row):
+    """Данные начинаются после строки-оглавления колонок (буква A, 1, 2...)."""
+    for i in range(after_row, min(after_row + 5, len(raw))):
+        if str(raw.iat[i, 0]).strip() == 'A':
+            return i + 1
+    return after_row + 1
+
+
+def to_num(v):
+    """Числа Росстата к float; заглушки «…», «...», «—», «x» -> NaN.
+    Десятичный разделитель может быть запятой."""
+    if pd.isna(v):
+        return None
+    s = str(v).strip().replace(' ', '').replace(',', '.')
+    num = pd.to_numeric(s, errors='coerce')
+    return float(num) if pd.notna(num) else None
+
+
+def parse_sheet(book, sheet):
+    """Разбирает лист валового сбора в длинную таблицу
+    subject | year | value. Находит строку с годами, определяет для каждого
+    года колонку «Хозяйства всех категорий», пропускает колонки процентов."""
+    raw = pd.read_excel(book, sheet_name=sheet, header=None)
+
+    best_row, best_hits = find_year_row(raw)
+    if best_row is None:
         print(f'   ! нет строки с годами ({best_hits} совпадений)')
-        return pd.DataFrame(columns=['subject', 'year', 'yield'])
+        return pd.DataFrame(columns=['subject', 'year', 'value'])
 
     year_map = {}
     for j, v in enumerate(raw.iloc[best_row]):
@@ -218,162 +224,180 @@ def parse_sheet(book, sheet):
         head = str(raw.iat[best_row, j]).strip() if pd.notna(raw.iat[best_row, j]) else ''
         if YEAR_RE.fullmatch(head):
             current = int(head)
-        if 'в %' in head:                     # колонки «2025 в % к 2024» и прочие %
+        if 'в %' in head:                 # колонки «2025 в % к 2024» и прочие %
             continue
         cat = str(cat_row.iat[j]).lower() if pd.notna(cat_row.iat[j]) else ''
         if current is not None and 'всех категор' in cat:
-            picks[current] = j                # последний столбец блока этого года
+            picks[current] = j            # последний столбец блока этого года
 
-    if not picks:                             # старые листы: годы сразу = данные
+    if not picks:                         # старые листы: годы сразу = данные
         picks = dict(year_map)
     print(f'   колонки по годам: {picks}')
 
-    # данные начинаются после строки-оглавления колонок (буква A, 1, 2, ...)
-    data_start = best_row + 1
-    for i in range(best_row + 1, min(best_row + 5, len(raw))):
-        if str(raw.iat[i, 0]).strip() == 'A':
-            data_start = i + 1
-            break
+    data_start = data_start_row(raw, best_row + 1)
 
-    records = []
+    rows = []
+    skipped = 0
     for i in range(data_start, len(raw)):
-        subject = raw.iat[i, 0]
-        if pd.isna(subject) or not str(subject).strip():
+        subj = raw.iat[i, 0]
+        if pd.isna(subj) or SERVICE_RE.search(str(subj)):
             continue
         for year, col in picks.items():
-            val = raw.iat[i, col]
-            if pd.notna(val):
-                try:
-                    records.append({'subject': str(subject).strip(),
-                                    'year': year,
-                                    'yield': float(str(val).strip().replace(',', '.'))})
-                except ValueError:
-                    pass                      # сноски и текст в ячейках
-    print(f'   записей: {len(records)}')
-    return pd.DataFrame(records, columns=['subject', 'year', 'yield'])
+            val = raw.iat[i, col] if col < raw.shape[1] else None
+            num = to_num(val)
+            if num is None:
+                skipped += 1  # «…» = регион без данных по культуре
+                continue
+            rows.append({'subject': str(subj).strip(),
+                         'year': year, 'value': num})
+    if skipped:
+        print(f'   пропущено заглушек «…»: {skipped}')
+    return pd.DataFrame(rows)
 
-# ----------------------------- очистка -----------------------------
 
-def remove_outliers(df, k=1.5):
-    """IQR-фильтр по каждой годовой колонке отдельно.
-    Пропуски не считаются выбросами, короткие/вырожденные колонки пропускаются."""
-    cols = [str(y) for y in YEARS if str(y) in df.columns]
-    if not cols:
-        return df
-    keep = pd.Series(True, index=df.index)
-    for col in cols:
-        v = pd.to_numeric(df[col], errors='coerce').dropna()
-        if len(v) < 4:                 # мало данных — фильтрацию не применяем
+def parse_yield_sheet(book, sheet):
+    """Разбирает лист урожайности (123*/120_1*). Разметка отличается от
+    валового сбора: метка «Хозяйства всех категорий» стоит НАД блоком
+    колонок лет, под ней подписи «2025», «2024», «... в % к ...»."""
+    raw = pd.read_excel(book, sheet_name=sheet, header=None)
+
+    hvk_row = None
+    for i in range(min(10, len(raw))):
+        if any('всех категор' in str(v).lower()
+               for v in raw.iloc[i] if pd.notna(v)):
+            hvk_row = i
+            break
+    if hvk_row is None:
+        print('   ! строка «Хозяйства всех категорий» не найдена')
+        return pd.DataFrame(columns=['subject', 'year', 'value'])
+
+    # годы — в следующей строке
+    picks = {}
+    for j, v in enumerate(raw.iloc[hvk_row + 1]):
+        if pd.notna(v):
+            m = YEAR_RE.fullmatch(str(v).strip())
+            if m:
+                picks.setdefault(int(m.group(1)), j)
+    print(f'   колонки по годам: {picks}')
+
+    data_start = data_start_row(raw, hvk_row + 1)
+
+    rows = []
+    skipped = 0
+    for i in range(data_start, len(raw)):
+        subj = raw.iat[i, 0]
+        if pd.isna(subj) or SERVICE_RE.search(str(subj)):
             continue
-        q1 = v.quantile(0.25, interpolation='midpoint')
-        q3 = v.quantile(0.75, interpolation='midpoint')
-        iqr = q3 - q1
-        if iqr > 0:
-            x = pd.to_numeric(df[col], errors='coerce')
-            keep &= ~(((x < q1 - k * iqr) | (x > q3 + k * iqr)) & x.notna())
-    return df[keep].reset_index(drop=True)
-
-
-def build_crop(books, keywords, label):
-    """Собирает культуру по всем файлам: каждый год — из своего бюллетеня.
-    Возвращает и широкую таблицу (для Excel), и длинную (для кластеризации)."""
-    records = []
-    found = {}
-    for year, book in books.items():
-        sheet = find_sheet(book, keywords)
-        found[year] = sheet
-        if sheet is not None:
-            part = parse_sheet(book, sheet)
-            if not part.empty:
-                records.append(part)
-    print(f'[{label}] листы по годам: {found}')
-
-    if not records:
-        print(f'!! {label}: культура не найдена ни в одном файле')
-        return None, None
-
-    long = pd.concat(records, ignore_index=True)
-    wide = long.pivot_table(index='subject', columns='year',
-                            values='yield', aggfunc='first')
-    wide.columns = [int(c) for c in wide.columns]
-    wide = wide.reindex(columns=sorted(wide.columns, reverse=True))
-    wide.columns = [str(c) for c in wide.columns]
-    wide = wide.reset_index()
-
-    # служебные строки (федерация, округа, Москва, Севастополь, «б…»)
-    mask = wide['subject'].str.contains(SERVICE_RE, na=False) | \
-           wide['subject'].str.contains(r'б\s*$', na=False)
-    wide = wide[~mask].reset_index(drop=True)
-
-    wide = remove_outliers(wide)          # сначала фильтр по реальным данным
-    wide = wide.fillna(0)                 # пропуски — в нули после фильтра
-    wide['label'] = label
-
-    # длинный формат для кластеризации: не заполняем нулями — NaN честнее
-    long_out = long[~long['subject'].str.contains(SERVICE_RE, na=False) &
-                    ~long['subject'].str.contains(r'б\s*$', na=False)]
-    long_out = long_out.rename(columns={'subject': 'region'})
-    long_out.insert(1, 'crop', label)
-    return wide, long_out
+        for year, col in picks.items():
+            val = raw.iat[i, col] if col < raw.shape[1] else None
+            num = to_num(val)
+            if num is None:
+                skipped += 1        # «…» = регион без данных по культуре
+                continue
+            rows.append({'subject': str(subj).strip(),
+                         'year': year, 'value': num})
+    if skipped:
+        print(f'   пропущено заглушек «…»: {skipped}')
+    return pd.DataFrame(rows)
 
 # ----------------------------- сборка -----------------------------
 
-def inspect(books):
-    """Диагностика: список листов каждого файла."""
-    for year, book in books.items():
-        print(year, f'({len(book.sheet_names)} листов):', book.sheet_names, '\n')
+
+def wide_from_long(long_df, value_col='value'):
+    """Широкий вид: регионы по строкам, годы по колонкам."""
+    w = long_df.pivot_table(index='subject', columns='year',
+                            values=value_col, aggfunc='first')
+    w.columns = [f'{c}' for c in w.columns]
+    return w.reset_index()
 
 
-def build():
-    OUT_DIR.mkdir(exist_ok=True)
-
-    missing = [str(p) for p in INPUT_FILES.values() if not Path(p).exists()]
-    if missing:
-        print('Внимание: не найдены файлы:', ', '.join(missing))
-
-    books = {}
-    for year, path in INPUT_FILES.items():
-        if Path(path).exists():
-            books[year] = load_book(path)
-    if not books:
-        print('Нет ни одного файла бюллетеня — положите Val1_20XX рядом')
-        return
-
+def main():
     clim_wide, clim_long = load_climate()
 
-    frames, long_frames = [], []
-    for name, (label, keywords) in CROPS.items():
-        wide, long_out = build_crop(books, keywords, label)
-        if wide is None:
+    long_all = []          # длинные записи всех бюллетеней, в порядке YEARS
+    wide_book = {}         # широкий свод для AgriculturalT.xlsx
+
+    for year_bulletin in YEARS:
+        path = INPUT_FILES.get(year_bulletin)
+        if path is None or not path.exists():
+            print(f'-- бюллетень {year_bulletin} отсутствует, пропускаю')
             continue
-        wide = attach_climate(wide, clim_wide)
-        wide.to_excel(OUT_DIR / f'SborVal{name}T.xlsx', index=True)
-        frames.append(wide)
-        if long_out is not None:
-            long_frames.append(attach_climate_long(long_out, clim_long))
-        print(f'OK: {name}: {len(wide)} субъектов, '
-              f'колонки: {list(wide.columns)[:6]}...\n')
 
-    if frames:
-        pd.concat(frames, ignore_index=True).to_excel(
-            OUT_DIR / 'AgriculturalT.xlsx', index=True)
-        print('Собран AgriculturalT.xlsx')
+        print(f'\n=== {path.name} ===')
+        book = load_book(path)
 
-    if long_frames:
-        all_long = pd.concat(long_frames, ignore_index=True)
-        all_long.to_csv(OUT_DIR / 'agri_long.csv', index=False,
-                        encoding='utf-8-sig')
-        n_ok = (all_long['flags'] == 'ок').sum() if 'flags' in all_long else 0
-        print(f'Собран agri_long.csv: {len(all_long)} строк, '
-              f'с флагом «ок»: {n_ok}')
+        for crop_label, kws in CROPS.items():
+            for indicator, mode, prefix in (
+                    ('val', 'val', 'SborVal'),
+                    ('urozh', 'yield', 'Urozh')):
+                sheet = find_sheet(book, kws, mode=mode)
+                if sheet is None:
+                    print(f'   ! {crop_label}: лист {indicator} не найден')
+                    continue
+                if mode == 'yield':
+                    long_df = parse_yield_sheet(book, sheet)
+                else:
+                    long_df = parse_sheet(book, sheet)
+                if long_df.empty:
+                    print(f'   ! {crop_label}: {indicator} — пусто')
+                    continue
+                long_df['crop'] = crop_label
+                long_df['indicator'] = indicator
+                long_all.append(long_df)
 
+                # широкий вид по культуре: свежий бюллетень приоритетнее
+                w = wide_from_long(long_df)
+                fname = OUT_DIR / f'{prefix}{crop_label.capitalize()}T.xlsx'
+                if fname.exists():
+                    prev = pd.read_excel(fname, engine='openpyxl')
+                    w = (pd.concat([w, prev])
+                         .drop_duplicates(subset='subject', keep='first'))
+                w.to_excel(fname, index=False)
+                print(f'   {crop_label} [{indicator}]: {len(long_df)} строк '
+                      f'-> {fname.name} (лист «{sheet}»)')
 
-def peek(path, sheet):
-    print(pd.read_excel(path, sheet_name=sheet,
-                        header=None, nrows=12).to_string(max_colwidth=20))
+                if indicator == 'urozh':      # в сводную — только урожайность
+                    wide_book[crop_label] = w
+
+    if not long_all:
+        print('\n!! не разобрано ни одной таблицы — проверьте INPUT_FILES')
+        return
+
+    agri = pd.concat(long_all, ignore_index=True)
+
+    # ключ нормализации ДО дедупликации: «Архангельская область (кроме НАО)»
+    # и «Архангельская область» — это один регион
+    agri['_key'] = apply_aliases(agri['subject'].map(norm))
+
+    before = len(agri)
+    agri = agri.drop_duplicates(subset=['_key', 'crop', 'indicator', 'year'],
+                                keep='first')  # первый = свежий бюллетень
+    agri = agri.drop(columns='subject').rename(columns={'_key': 'region'})
+    agri['region'] = agri['region'].str.capitalize()  # «архангельская область» -> читаемое имя
+
+    agri = attach_climate_long(agri, clim_long)
+
+    out = OUT_DIR / 'agri_long.csv'
+    agri.to_csv(out, index=False, encoding='utf-8-sig')
+
+    # сводная широкая таблица по урожайности
+    if wide_book:
+        with pd.ExcelWriter(OUT_DIR / 'AgriculturalT.xlsx') as xw:
+            for crop_label, w in wide_book.items():
+                w.to_excel(xw, sheet_name=crop_label[:28], index=False)
+
+    # итоговая сводка
+    print(f'\nСохранено: {out} — {len(agri)} строк')
+    print(agri.groupby(['indicator', 'crop'])
+          .agg(rows=('year', 'size'), regions=('region', 'nunique'),
+               years=('year', lambda s: f'{s.min()}–{s.max()}'))
+          .to_string())
+
+    no_clim = agri['climate_tmean'].isna() if 'climate_tmean' in agri else None
+    if no_clim is not None and no_clim.any():
+        print(f'\n!! строк без климата: {no_clim.sum()} — '
+              'проверьте ALIASES или догрузите климат (overload_climate.py)')
 
 
 if __name__ == '__main__':
-    # при первом запуске полезно сначала осмотреть листы:
-    # inspect({y: load_book(p) for y, p in INPUT_FILES.items() if Path(p).exists()})
-    build()
+    main()

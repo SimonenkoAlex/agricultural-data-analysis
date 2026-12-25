@@ -11,8 +11,8 @@ import pandas as pd
 import requests
 
 API = 'https://archive-api.open-meteo.com/v1/archive'
-START_YEAR, END_YEAR = 2021, 2025          # последние 5 полных лет
-OUT_FILE = '../../data/climate_regions.csv'
+START_YEAR, END_YEAR = 2018, 2025          # последние 8 полных лет
+OUT_FILE = 'data/climate_regions.csv'
 
 from climate_loader import STATIONS
 
@@ -70,6 +70,7 @@ def fetch_region(region, station, lat, lon, start_year, end_year):
             'climate_wind': round((g['wind_mean'] if g['wind_mean'].notna().any()
                                    else g['wind_max']).mean(), 2),
             'climate_precip': round(g['precip'].sum() / max(n, 1), 2),
+            'climate_precip_sum': round(g['precip'].sum(), 2),
             'n_days': n,
             'flags': 'ок' if not flags else '; '.join(flags),
         })

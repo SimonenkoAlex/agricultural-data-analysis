@@ -1,6 +1,7 @@
 # данные (не храним в git, объём большой)
 data/raw/
 data/processed/
+data/
 
 # виртуальное окружение
 venv/

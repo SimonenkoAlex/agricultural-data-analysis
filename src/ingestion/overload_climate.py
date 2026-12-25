@@ -6,7 +6,7 @@ import pandas as pd
 import requests
 
 API = 'https://archive-api.open-meteo.com/v1/archive'
-OUT_FILE = '../../data/climate_regions.csv'
+OUT_FILE = 'data/climate_regions.csv'
 START_YEAR, END_YEAR = 2018, 2025
 
 DAILY_VARS = ('temperature_2m_max,temperature_2m_min,temperature_2m_mean,'
@@ -25,11 +25,15 @@ def fetch_region(region, station, lat, lon, retries=4):
         try:
             r = requests.get(url, timeout=120)
             if r.status_code == 429:
-                print(f'   лимит запросов, пауза 60 с...')
+                print('   лимит запросов, пауза 60 с...')
                 time.sleep(60)
                 continue
             r.raise_for_status()
-            return aggregate(r.json(), region, station)
+            d = r.json()
+            if 'daily' not in d:  # отклик без daily -> без ветра
+                url = url.replace(',wind_speed_10m_mean', '')
+                d = requests.get(url, timeout=120).json()
+            return aggregate(d, region, station)
         except requests.exceptions.Timeout as exc:
             last_exc = exc
             wait = 10 * 2 ** attempt
@@ -62,9 +66,11 @@ def aggregate(d, region, station):
         'precip': d['daily']['precipitation_sum'],
     }).dropna(subset=['tmean'])
 
-    rows = []
+    df['year'] = df['date'].dt.year
     season = df[df['date'].dt.month.isin([5, 6, 7, 8, 9])]
-    for year, g in season.groupby(df['date'].dt.year):
+
+    rows = []
+    for year, g in season.groupby('year'):
         flags = []
         n = len(g)
         if n < 120:
@@ -81,6 +87,7 @@ def aggregate(d, region, station):
             'climate_wind': round((g['wind_mean'] if g['wind_mean'].notna().any()
                                    else g['wind_max']).mean(), 2),
             'climate_precip': round(g['precip'].sum() / max(n, 1), 2),
+            'climate_precip_sum': round(g['precip'].sum(), 2),
             'n_days': n,
             'flags': 'ок' if not flags else '; '.join(flags),
         })
