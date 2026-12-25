@@ -2,13 +2,15 @@
 data/raw/
 data/processed/
 data/
+reports/
 
 # виртуальное окружение
 venv/
 .venv/
 
-# ноутбуки с выводом ячеек — можно чистить или игнорировать целиком
-# notebooks/*.ipynb  (по желанию)
+# ноутбуки с выводом ячеек
+notebooks/*.ipynb  (по желанию)
+notebooks/
 
 # системный мусор
 __pycache__/
